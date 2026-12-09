@@ -111,6 +111,17 @@ table.cj td.k{font:500 13px "Roboto Mono",ui-monospace,monospace;color:var(--mut
 .small{font-size:13px;color:var(--mut)}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:rgba(20,22,28,.88);color:#fff;padding:8px 16px;border-radius:20px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap}
 #toast.on{opacity:1}
+[hidden]{display:none!important}
+.dragging #log{outline:3px dashed var(--ind);outline-offset:-8px}
+@media (min-width:900px){
+.top,.bar,#banner,#log{padding-left:max(16px,calc((100% - 880px)/2));padding-right:max(16px,calc((100% - 880px)/2))}
+.sheet{left:auto;top:0;width:460px;max-height:none;border-radius:0;padding-top:18px;transform:translateX(105%);box-shadow:-8px 0 28px rgba(0,0,0,.18)}
+.sheet .grab{display:none}
+.scrim.on{background:rgba(0,0,0,.18)}
+.jt{font-size:23px}
+.big{font-size:40px}
+#q{font-size:17px}
+}
 @media (prefers-reduced-motion:reduce){.sheet,.scrim{transition:none}#log{scroll-behavior:auto}}
 </style>
 </head>

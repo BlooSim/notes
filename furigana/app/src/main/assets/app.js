@@ -16,9 +16,11 @@
   window.onCb = (id, json) => { const f = pend[id]; delete pend[id]; if (f) { try { f(JSON.parse(json)); } catch (e) { f({ ok: false, err: String(e) }); } } };
   const call = (name, ...a) => new Promise(res => { const id = 'c' + (++seq); pend[id] = res; try { JP[name](id, ...a); } catch (e) { delete pend[id]; res({ ok: false, err: String(e) }); } });
   const sync = (name, ...a) => { try { return JSON.parse(JP[name](...a)); } catch (e) { return null; } };
+  const ask = async (name, ...a) => { try { let r = JP[name](...a); if (r && typeof r.then === 'function') r = await r; return typeof r === 'string' ? JSON.parse(r) : r; } catch (e) { return null; } };
+  const LBL = (k, d) => { try { return (JP.label && JP.label(k)) || d; } catch (e) { return d; } };
   const tok = s => (s && s.trim() ? sync('tokenize', s) || [] : []);
   const tokLines = text => String(text).split(/\r?\n/).map(l => tok(l));
-  const look = w => sync('lookup', w) || { jm: [], zh: [] };
+  const look = async w => (await ask('lookup', w)) || { jm: [], zh: [] };
   const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1600); };
   const copy = s => { try { JP.copy(s); toast('已复制'); } catch (e) { toast('复制失败'); } };
   const speak = s => { try { const r = JP.speak(s); if (r && r !== 'ok') toast(r); } catch (e) { toast('朗读不可用'); } };
@@ -62,12 +64,12 @@
   const annotated = lines => lines.map(toks => toks.map(t => J.furi(t.s, t.r).map(([a, r]) => r ? a + '(' + r + ')' : a).join('')).join('')).join('\n');
 
   // ---------- word analysis (offline)
-  function wordData(head, rest, pre, q) {
+  async function wordData(head, rest, pre, q) {
     const base = head.b && head.b !== '*' ? head.b : head.s;
     const btoks = base === head.s ? [head] : tok(base);
     const read = hira(btoks);
     const hr = J.k2h(read);
-    const L = look(base);
+    const L = await look(base);
     let jm = L.jm || [];
     const jmM = jm.filter(e => (e.kn || []).some(k => J.k2h(k) === hr));
     if (jmM.length) jm = jmM;
@@ -122,7 +124,7 @@
   }
 
   // ---------- translation chains
-  const ENG = { google: 'Google 翻译', mymemory: 'MyMemory', mlkit: '离线翻译（ML Kit）', dict: '离线词典' };
+  const ENG = { google: 'Google 翻译', mymemory: 'MyMemory', mlkit: LBL('mlkit', '离线翻译（ML Kit）'), dict: '离线词典' };
   const engName = e => ENG[e] || e;
   async function chain(text, src, tgt, prefer) {
     const other = S.engine === 'google' ? 'mymemory' : 'google';
@@ -185,29 +187,29 @@
   }
 
   // ---------- routing
-  function decideHan(text) {
+  async function decideHan(text) {
     if (Number(JP.notJis(text)) > 0) return 'zh';
     if ([...text].length > 8) return 'zh';
     const toks = tok(text);
     if (toks.some(t => !t.k)) return 'zh';
-    const L = look(text);
+    const L = await look(text);
     if ((L.jm && L.jm.length) || (L.zh && L.zh.length)) return 'ja';
     if (J.wordInfo(toks)) return 'ja';
     return 'zh';
   }
 
-  function jaCard(text, alt) {
+  async function jaCard(text, alt) {
     const c = { id: newId(), q: text, alt: alt || null };
     const one = !/\n/.test(text) && [...text].length <= 24;
     if (one) {
       const toks = tok(text);
-      const L = look(text);
+      const L = await look(text);
       if ((L.jm && L.jm.length) || (L.zh && L.zh.length)) {
         const head = toks.length === 1 ? toks[0] : { s: text, b: text, r: hira(toks), p: ['名詞', '一般', '*', '*'], ct: '*', cf: '*', k: true };
-        c.t = 'word'; c.w = wordData(head, [], [], text);
+        c.t = 'word'; c.w = await wordData(head, [], [], text);
       } else {
         const wi = J.wordInfo(toks);
-        if (wi) { c.t = 'word'; c.w = wordData(wi.head, wi.rest, wi.pre || [], text); }
+        if (wi) { c.t = 'word'; c.w = await wordData(wi.head, wi.rest, wi.pre || [], text); }
       }
     }
     if (!c.t) { c.t = 'sent'; c.lines = tokLines(text); c.tr = null; }
@@ -231,20 +233,21 @@
           if (c.alts.length < 8 && !c.alts.some(a => a.w === w) && w !== c.ja) c.alts.push({ w, toks: tok(w), pos: POS[d.pos] || d.pos || '' });
         }
       } else c.err = r.err;
-      if (c.single) c.dict = reverse(c.q, c.src);
+      if (c.single) c.dict = await reverse(c.q, c.src);
       if (!r.ok && c.dict && c.dict.length) c.engine = 'dict';
       render(c); save();
     }
   }
   const POS = { noun: '名词', verb: '动词', adjective: '形容词', adverb: '副词', pronoun: '代词', conjunction: '接续词', preposition: '介词', interjection: '感叹词', abbreviation: '缩写', phrase: '短语', particle: '助词', prefix: '前缀', suffix: '后缀', 'auxiliary verb': '助动词', article: '冠词' };
 
-  function reverse(text, src) {
-    const rows = sync('reverse', text, src) || [];
+  async function reverse(text, src) {
+    const rows = (await ask('reverse', text, src)) || [];
     const ql = text.toLowerCase();
     const out = [];
     if (src === 'zh') {
       const sc = r => { const items = [].concat(...(r.g || []).map(g => g.split(/[,，;；、]/).map(x => x.trim()))); return items.includes(text) ? 0 : (r.g || []).some(g => g.startsWith(text)) ? 1 : 2; };
-      rows.sort((a, b) => sc(a) - sc(b) || (a.w.length - b.w.length));
+      const first = r => { const g0 = ((r.g || [])[0] || '').split(/[,，;；、]/)[0].replace(/（.*?）|\(.*?\)/g, '').trim(); return g0 === text ? 0 : 1; };
+      rows.sort((a, b) => sc(a) - sc(b) || first(a) - first(b) || ((b.c || 0) - (a.c || 0)) || (a.w.length - b.w.length));
       for (const r of rows) { if (out.length >= 6 || sc(r) > 1 && out.length >= 3) break; if (!out.some(o => o.w === r.w)) out.push({ w: r.w, r: r.r && J.hasKanji(r.w) ? r.r : '', toks: tok(r.w), g: (r.g || []).slice(0, 3).join('；') }); }
     } else {
       const sc = e => e.s.findIndex(x => x[1].some(g => { const l = g.toLowerCase(); return l === ql || l === 'to ' + ql; }));
@@ -259,7 +262,7 @@
     return addEl((img ? '<img src="' + esc(img) + '" alt="">' : '') + esc(text), 'u');
   }
 
-  function processInput(text, opt) {
+  async function processInput(text, opt) {
     opt = opt || {};
     text = String(text || '').trim();
     if (!text) return;
@@ -269,9 +272,9 @@
     let route = S.mode === 'ja' ? 'ja' : S.mode === 'x' ? (J.hasKanji(text) || J.hasKana(text) ? 'zh' : 'en') : J.route(text);
     let alt = null;
     if (opt.force) route = opt.force;
-    else if (route === 'han') { route = opt.lang === 'ja' ? 'ja' : decideHan(text); alt = route === 'ja' ? 'zh' : 'ja'; }
+    else if (route === 'han') { route = opt.lang === 'ja' ? 'ja' : await decideHan(text); alt = route === 'ja' ? 'zh' : 'ja'; }
     let c;
-    if (route === 'ja') c = jaCard(text, alt);
+    if (route === 'ja') c = await jaCard(text, alt);
     else {
       const src = route === 'en' ? 'en' : 'zh';
       c = { id: newId(), t: 'x', q: text, src, pending: true, alt, single: src === 'zh' ? [...text].length <= 6 && !/[\s，。,.!?！？、]/.test(text) : text.split(/\s+/).length <= 3 && text.length <= 30 };
@@ -298,7 +301,7 @@
   function closeSheet() { $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on'); }
   window.onBack = () => { if ($('#sheet').classList.contains('on')) { closeSheet(); return true; } return false; };
   async function showWord(head, rest, pre, label) {
-    const w = wordData(head, rest, pre || [], label);
+    const w = await wordData(head, rest, pre || [], label);
     const c = { id: newId(), t: 'word', w };
     openSheet('<div class="card" id="' + c.id + '">' + wordHtml(w, c.id) + '</div>');
     if (!w.gl.length) { w.mt = await chain(w.base, 'ja', 'zh', S.jaFirst); const el = document.getElementById(c.id); if (el) el.innerHTML = wordHtml(w, c.id); }
@@ -309,16 +312,16 @@
   async function showSettings() {
     const meta = sync('meta') || {};
     openSheet('<div class="set"><h3>设置</h3>' +
-      '<div class="opt"><div class="t">日语句子的中文意思</div><div class="d">离线优先：用手机上的离线翻译模型，没网也能用；在线优先：质量通常更好</div>' + segHtml('jaFirst', [['offline', '离线优先'], ['online', '在线优先']]) + '</div>' +
+      '<div class="opt"><div class="t">日语句子的中文意思</div><div class="d">' + esc(LBL('offDesc', '离线优先：用手机上的离线翻译模型，没网也能用；在线优先：质量通常更好')) + '</div>' + segHtml('jaFirst', [['offline', '离线优先'], ['online', '在线优先']]) + '</div>' +
       '<div class="opt"><div class="t">在线翻译引擎（都免费）</div><div class="d">一个失败会自动换另一个，再不行用离线模型</div>' + segHtml('engine', [['google', 'Google'], ['mymemory', 'MyMemory']]) + '</div>' +
-      '<div class="opt"><div class="t">离线翻译模型</div><div class="d" id="mlst">正在检查…</div><button class="ab" id="mldl">下载 / 更新离线模型（日语、中文、英语，约 90MB）</button></div>' +
+      '<div class="opt"><div class="t">' + esc(LBL('mlTitle', '离线翻译模型')) + '</div><div class="d" id="mlst">正在检查…</div><button class="ab" id="mldl">' + esc(LBL('mlBtn', '下载 / 更新离线模型（日语、中文、英语，约 90MB）')) + '</button></div>' +
       '<div class="opt"><div class="t">在句子下面显示打字按键</div>' + segHtml('keys', [[true, '显示'], [false, '隐藏']]) + '</div>' +
       '<div class="opt"><div class="t">记录</div><button class="ab" id="clear">清空聊天记录</button></div>' +
       '<div class="opt small">读音和词性：Kuromoji（IPADIC），离线。<br>词典：JMdict（EDRDG，CC BY-SA 4.0）' + (meta.jmdict_entries ? ' ' + esc(meta.jmdict_entries) + ' 词' : '') +
-      '；中文释义来自维基词典（Wiktionary，CC BY-SA，经 kaikki.org 整理）' + (meta.zh_entries ? ' ' + esc(meta.zh_entries) + ' 词' : '') + '。<br>离线翻译：Google ML Kit；在线翻译：Google 翻译免费网页接口 / MyMemory。<br>版本 ' + esc(meta.app || '') + '</div></div>');
+      '；中文释义来自维基词典（Wiktionary，CC BY-SA，经 kaikki.org 整理）' + (meta.zh_entries ? ' ' + esc(meta.zh_entries) + ' 词' : '') + '。<br>' + esc(LBL('mlAbout', '离线翻译：Google ML Kit')) + '；在线翻译：Google 翻译免费网页接口 / MyMemory。<br>版本 ' + esc(meta.app || '') + '</div></div>');
     const st = await call('mlStatus');
     const el = $('#mlst'); if (!el) return;
-    el.textContent = st.ok ? (st.langs.length ? '已下载：' + st.langs.map(l => ({ ja: '日语', zh: '中文', en: '英语' }[l] || l)).join('、') : '还没有下载。下载后，没网也能翻译日语句子。') : '离线翻译在这台手机上不可用：' + (st.err || '');
+    el.textContent = st.ok ? (st.langs.length ? '已下载：' + st.langs.map(l => ({ ja: '日语', zh: '中文', en: '英语' }[l] || l)).join('、') : '还没有下载。下载后，没网也能翻译日语句子。') : LBL('mlNo', '离线翻译在这台手机上不可用：') + (st.err || '');
   }
 
   // ---------- events
@@ -337,7 +340,7 @@
     if (b.dataset.m) { S.mode = b.dataset.m; saveSet(); syncMode(); return; }
     const set = b.parentElement && b.parentElement.dataset.set;
     if (set) { let v = b.dataset.v; if (v === 'true' || v === 'false') v = v === 'true'; S[set] = v; saveSet(); b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (set === 'keys') for (const id in cards) if (document.getElementById(id)) render(cards[id]); return; }
-    if (b.id === 'mldl') { b.disabled = true; b.textContent = '下载中…（约 90MB，建议连 Wi-Fi）'; const r = await call('mlDownload'); b.disabled = false; b.textContent = r.ok ? '下载完成' : '下载失败：' + (r.err || ''); const st = await call('mlStatus'); const el = $('#mlst'); if (el && st.ok) el.textContent = '已下载：' + st.langs.map(l => ({ ja: '日语', zh: '中文', en: '英语' }[l] || l)).join('、'); return; }
+    if (b.id === 'mldl') { b.disabled = true; b.textContent = LBL('mlWait', '下载中…（约 90MB，建议连 Wi-Fi）'); const r = await call('mlDownload'); b.disabled = false; b.textContent = r.ok ? '下载完成' : '下载失败：' + (r.err || ''); const st = await call('mlStatus'); const el = $('#mlst'); if (el && st.ok) el.textContent = '已下载：' + st.langs.map(l => ({ ja: '日语', zh: '中文', en: '英语' }[l] || l)).join('、'); return; }
     if (b.id === 'clear') { H = []; for (const k in cards) delete cards[k]; log.innerHTML = ''; save(); closeSheet(); hello(); return; }
     if (b.id === 'gear') return showSettings();
     if (b.id === 'send') { const t = q.value; q.value = ''; grow(); return processInput(t); }
@@ -353,7 +356,11 @@
   $('#scrim').addEventListener('click', closeSheet);
   const grow = () => { q.style.height = 'auto'; q.style.height = Math.min(q.scrollHeight, 150) + 'px'; };
   q.addEventListener('input', grow);
-  q.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#send').click(); } });
+  const desk = window.matchMedia && window.matchMedia('(pointer: fine)').matches;
+  q.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey || e.metaKey || (desk && !e.shiftKey)) { e.preventDefault(); $('#send').click(); }
+  });
   function syncMode() {
     document.querySelectorAll('#mode button').forEach(x => x.setAttribute('aria-pressed', x.dataset.m === S.mode));
     q.placeholder = S.mode === 'ja' ? '输入日语，看读音、意思、打法' : S.mode === 'x' ? '输入中文或英文，翻译成日语' : '输入日语、中文或英文…';
@@ -361,7 +368,7 @@
   function hello() {
     addEl('<div class="card hello"><h2>发日语给我，或者发中文/英文</h2>' +
       '<p>日语：汉字上标假名，给出中文意思、词性和<b>打字时要按的键</b>，全部离线。</p>' +
-      '<p>中文/英文/图片：翻译成日语并标好假名（需要联网，免费）。</p>' +
+      '<p>' + esc(LBL('helloImg', '中文/英文/图片：翻译成日语并标好假名（需要联网，免费）。')) + '</p>' +
       '<div class="legend" lang="ja"><span><span class="so">っ</span> 双写辅音</span><span><span class="lo">ー</span> 按 -</span><span><span class="nn">ん</span> nn 或 n</span></div>' +
       '<div class="ex" lang="ja">' + ['切手', 'コーヒー', '行ってきました', '新しい靴を買いたいです', '学习', 'appointment'].map(x => '<button data-ex="' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div></div>', 'hello');
   }
