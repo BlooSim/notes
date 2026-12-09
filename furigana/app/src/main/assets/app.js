@@ -79,8 +79,8 @@
     const gz = J.gramZh(head);
     if (gz) { gl.push(gz); seen.add(gz); }
     for (const z of zh) for (const g of z.g || []) if (!seen.has(g)) { seen.add(g); gl.push(g); }
-    let mz = false;
-    if (!gl.length) for (const e of jm) if (e.mz && e.mz.length) { gl.push(...e.mz); mz = true; break; }
+    let mz = [];
+    if (!gl.length) for (const e of jm) if (e.mz && e.mz.length) { mz = e.mz; break; }
     const codes = jm.length ? [...new Set([].concat(...jm[0].s.map(x => x[0])))] : [];
     let pos = codes.length ? J.jmPosZh(codes) : J.tokPosZh(head);
     if (!pos.length) pos = J.tokPosZh(head);
@@ -105,8 +105,9 @@
     if (w.kanjiForms.length) h += '<div class="row"><span class="lbl">汉字写法</span><span lang="ja">' + w.kanjiForms.map(esc).join('・') + '</span></div>';
     if (w.otherReads.length) h += '<div class="row"><span class="lbl">其他读音</span><span lang="ja">' + w.otherReads.map(esc).join('・') + '</span></div>';
     h += '<h4>中文意思</h4>';
-    if (w.gl.length) h += '<ol class="m">' + w.gl.map(g => '<li>' + esc(g) + '</li>').join('') + '</ol>' + (w.mz ? '<div class="mt">由英文释义离线机器翻译，仅供参考</div>' : '');
+    if (w.gl.length) h += '<ol class="m">' + w.gl.map(g => '<li>' + esc(g) + '</li>').join('') + '</ol>';
     else if (w.mt && w.mt.ok) h += '<div>' + esc(w.mt.text) + '<span class="eng">词典没有中文释义，这是' + esc(engName(w.mt.engine)) + '的机器翻译，仅供参考</span></div>';
+    else if (w.mt && w.mz && w.mz.length) h += '<ol class="m">' + w.mz.map(g => '<li>' + esc(g) + '</li>').join('') + '</ol><div class="mt">词典没有中文释义；这是根据英文释义离线机器翻译的，可能不准，请对照下面的英文释义</div>';
     else if (w.mt && !w.mt.ok) h += '<div class="small">词典没有中文释义，机器翻译也没成功（' + esc(w.mt.err || '') + '），请参考下面的英文释义</div>';
     else h += '<div class="wait">词典没有中文释义，正在机器翻译</div>';
     if (w.jm.length) {

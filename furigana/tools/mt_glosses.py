@@ -63,13 +63,14 @@ def main(db_path):
             continue
         senses = json.loads(s)
         gl = []
+        # one line per sense, glosses together, so the model sees them as context for each other
         for sense in senses[:2]:
-            for g in sense[1][:3]:
-                g = re.sub(r'\s*\(.*?\)\s*', ' ', g).strip()
-                if g and len(g) < 60 and g not in gl:
-                    gl.append(g)
+            parts = [re.sub(r'\s*\(.*?\)\s*', ' ', g).strip() for g in sense[1][:3]]
+            line = '; '.join(p for p in parts if p and len(p) < 50)
+            if line and line not in gl:
+                gl.append(line)
         if gl:
-            todo.append((i, gl[:4]))
+            todo.append((i, gl))
     print(f'{len(todo)} common words need a Chinese gloss', file=sys.stderr)
     model_dir, sp_path = load_model('/tmp/argos')
     sp = sentencepiece.SentencePieceProcessor(model_file=sp_path)
@@ -82,7 +83,8 @@ def main(db_path):
         toks = [sp.encode(x, out_type=str) for x in batch]
         res = tr.translate_batch(toks, beam_size=2, max_decoding_length=48)
         for src, r in zip(batch, res):
-            t = sp.decode(r.hypotheses[0]).strip().strip('。.')
+            t = sp.decode(r.hypotheses[0]).replace('\u2581', '').strip().strip('。.')
+            t = re.sub(r'\s*;\s*', '；', t)
             out[src] = cc.convert(t) if cc else t
         if k % (B * 50) == 0:
             print(f'  {k}/{len(flat)}', file=sys.stderr)
@@ -100,7 +102,7 @@ def main(db_path):
     db.commit()
     db.execute('VACUUM')
     db.close()
-    sample = [(gl, [out.get(g) for g in gl]) for _, gl in todo[:12]]
+    sample = [(gl, [out.get(g) for g in gl]) for _, gl in todo[:40:2]]
     print(json.dumps(sample, ensure_ascii=False), file=sys.stderr)
     print(f'machine-translated glosses for {n} words in {time.time() - t0:.0f}s', file=sys.stderr)
 
