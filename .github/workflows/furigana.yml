@@ -1,0 +1,99 @@
+name: Build furigana app
+
+on:
+  push:
+    paths:
+      - 'furigana/**'
+      - '.github/workflows/furigana.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: furigana-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the offline dictionary
+        id: dict
+        uses: actions/cache@v4
+        with:
+          path: furigana/app/src/main/assets/dict.db
+          key: furigana-dict-${{ hashFiles('furigana/tools/build_dict.py') }}-v1
+
+      - uses: actions/setup-python@v5
+        if: steps.dict.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Build the offline dictionary (JMdict + Chinese Wiktionary)
+        if: steps.dict.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pip install --quiet opencc-python-reimplemented
+          mkdir -p /tmp/d && cd /tmp/d
+          gh release view --repo scriptin/jmdict-simplified --json tagName,assets > rel.json
+          TAG=$(jq -r .tagName rel.json)
+          NAME=$(jq -r '.assets[].name' rel.json | grep -E '^jmdict-eng-[0-9].*\.json\.zip$' | head -1)
+          echo "JMdict release $TAG, file $NAME"
+          gh release download "$TAG" --repo scriptin/jmdict-simplified --pattern "$NAME"
+          unzip -o -q "$NAME"
+          JSON=$(ls jmdict-eng-*.json | head -1)
+          if curl -fsSL --retry 3 -o zh.jsonl "https://kaikki.org/zhwiktionary/%E6%97%A5%E8%AA%9E/kaikki.org-dictionary-%E6%97%A5%E8%AA%9E.jsonl"; then
+            ZH=zh.jsonl
+          else
+            echo "per-language file missing, using the raw dump"
+            curl -fsSL --retry 3 -o raw.jsonl.gz "https://kaikki.org/zhwiktionary/raw-wiktextract-data.jsonl.gz"
+            ZH=raw.jsonl.gz
+          fi
+          ls -la
+          python "$GITHUB_WORKSPACE/furigana/tools/build_dict.py" --jmdict "$JSON" --zh "$ZH" \
+            --out "$GITHUB_WORKSPACE/furigana/app/src/main/assets/dict.db" --jmdict-version "$TAG"
+
+      - name: Dictionary check
+        run: |
+          ls -la furigana/app/src/main/assets/dict.db
+          python3 - <<'PY'
+          import sqlite3, json
+          d = sqlite3.connect('furigana/app/src/main/assets/dict.db')
+          print(dict(d.execute('select name,value from meta').fetchall()))
+          for w in ['切手', '食べる', '勉強', '行く', 'コーヒー', '新しい', '簡単', '予約', 'ありがとう', '約束', 'たべる']:
+              z = d.execute('select word,r,g from z where word=? or r=? limit 3', (w, w)).fetchall()
+              e = d.execute('select e.kn,e.s from k join e on e.id=k.id where k.key=? limit 1', (w,)).fetchall()
+              print(w, '| zh:', [(a, b, json.loads(c)[:3]) for a, b, c in z], '| en:', e[0][1][:120] if e else None)
+          print('zh rows with reading:', d.execute("select count(*) from z where r!=''").fetchone()[0], 'of', d.execute('select count(*) from z').fetchone()[0])
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        working-directory: furigana
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Publish to the "furigana-latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp furigana/app/build/outputs/apk/release/app-release.apk furigana.apk
+          ls -la furigana.apk
+          gh release delete furigana-latest --yes --cleanup-tag || true
+          gh release create furigana-latest furigana.apk \
+            --target "${{ github.sha }}" \
+            --title "日语注音（第 ${{ github.run_number }} 次构建）" \
+            --notes "在手机浏览器打开下面的 furigana.apk 下载并安装。新版本直接覆盖安装，聊天记录和设置会保留。" \
+            --latest=false
