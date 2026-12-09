@@ -85,6 +85,7 @@ class Nlp private constructor(private val ctx: Context) {
         .put("kn", JSONArray(c.getString(2)))
         .put("c", c.getInt(3))
         .put("s", JSONArray(c.getString(4)))
+        .put("mz", if (c.isNull(5)) JSONArray() else JSONArray(c.getString(5)))
 
     private fun zrow(c: Cursor) = JSONObject()
         .put("w", c.getString(0))
@@ -96,7 +97,7 @@ class Nlp private constructor(private val ctx: Context) {
         val d = db ?: return """{"jm":[],"zh":[]}"""
         val jm = JSONArray()
         val seen = HashSet<Long>()
-        d.rawQuery("SELECT e.id,e.kj,e.kn,e.c,e.s FROM k JOIN e ON e.id=k.id WHERE k.key=? LIMIT 20", arrayOf(word)).use { c ->
+        d.rawQuery("SELECT e.id,e.kj,e.kn,e.c,e.s,e.mz FROM k JOIN e ON e.id=k.id WHERE k.key=? LIMIT 20", arrayOf(word)).use { c ->
             while (c.moveToNext()) if (seen.add(c.getLong(0))) jm.put(entry(c))
         }
         val zh = JSONArray()
@@ -118,7 +119,7 @@ class Nlp private constructor(private val ctx: Context) {
             }
         } else {
             d.rawQuery(
-                "SELECT id,kj,kn,c,s FROM e WHERE s LIKE ? ESCAPE '\\' OR s LIKE ? ESCAPE '\\' LIMIT 150",
+                "SELECT id,kj,kn,c,s,mz FROM e WHERE s LIKE ? ESCAPE '\\' OR s LIKE ? ESCAPE '\\' LIMIT 150",
                 arrayOf("%\"$s\"%", "%\"to $s\"%")
             ).use { c -> while (c.moveToNext()) out.put(entry(c)) }
         }

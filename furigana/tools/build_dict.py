@@ -50,15 +50,16 @@ def load_jmdict(path):
         kana = [k['text'] for k in w.get('kana', [])]
         common = int(any(k.get('common') for k in w.get('kanji', []) + w.get('kana', [])))
         senses, prev = [], []
+        ng, ns = (4, 6) if common else (3, 3)          # keep rare words short: the database ships inside the APK
         for s in w.get('sense', []):
             pos = s.get('partOfSpeech') or prev
             prev = pos
-            gl = [g['text'] for g in s.get('gloss', []) if g.get('lang', 'eng') == 'eng'][:4]
+            gl = [g['text'] for g in s.get('gloss', []) if g.get('lang', 'eng') == 'eng'][:ng]
             if gl:
-                senses.append([pos, gl, s.get('misc', [])[:3]])
+                senses.append([pos, gl])
         if not senses or not kana:
             continue
-        rows.append((int(w['id']), kanji, kana, common, senses[:6]))
+        rows.append((int(w['id']), kanji, kana, common, senses[:ns]))
     return rows
 
 
@@ -205,12 +206,12 @@ def build(args):
     db.executescript('''
       PRAGMA page_size=4096;
       DROP TABLE IF EXISTS e; DROP TABLE IF EXISTS k; DROP TABLE IF EXISTS z; DROP TABLE IF EXISTS meta;
-      CREATE TABLE e(id INTEGER PRIMARY KEY, kj TEXT, kn TEXT, c INTEGER, s TEXT);
+      CREATE TABLE e(id INTEGER PRIMARY KEY, kj TEXT, kn TEXT, c INTEGER, s TEXT, mz TEXT);
       CREATE TABLE k(key TEXT, id INTEGER);
       CREATE TABLE z(word TEXT, r TEXT, pos TEXT, g TEXT);
       CREATE TABLE meta(name TEXT PRIMARY KEY, value TEXT);
     ''')
-    db.executemany('INSERT INTO e VALUES(?,?,?,?,?)',
+    db.executemany('INSERT INTO e(id,kj,kn,c,s) VALUES(?,?,?,?,?)',
                    [(i, json.dumps(kj, ensure_ascii=False), json.dumps(kn, ensure_ascii=False), c,
                      json.dumps(s, ensure_ascii=False, separators=(',', ':'))) for i, kj, kn, c, s in jm])
     keys = set()
