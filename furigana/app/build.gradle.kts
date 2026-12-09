@@ -41,7 +41,7 @@ android {
 
 
     packaging {
-        resources { excludes += listOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module") }
+        resources { excludes += listOf("META-INF/*.md", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module") }
     }
 
     compileOptions {

@@ -22,7 +22,7 @@ jobs:
 
       - name: Restore the offline dictionary
         id: dict
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: furigana/app/src/main/assets/dict.db
           key: furigana-dict-${{ hashFiles('furigana/tools/build_dict.py') }}-v1
@@ -47,16 +47,19 @@ jobs:
           gh release download "$TAG" --repo scriptin/jmdict-simplified --pattern "$NAME"
           unzip -o -q "$NAME"
           JSON=$(ls jmdict-eng-*.json | head -1)
-          if curl -fsSL --retry 3 -o zh.jsonl "https://kaikki.org/zhwiktionary/%E6%97%A5%E8%AA%9E/kaikki.org-dictionary-%E6%97%A5%E8%AA%9E.jsonl"; then
-            ZH=zh.jsonl
-          else
-            echo "per-language file missing, using the raw dump"
-            curl -fsSL --retry 3 -o raw.jsonl.gz "https://kaikki.org/zhwiktionary/raw-wiktextract-data.jsonl.gz"
-            ZH=raw.jsonl.gz
-          fi
+          # the whole Chinese Wiktionary: Japanese entries + Chinese entries' translation tables
+          curl -fsSL --retry 3 -o raw.jsonl.gz "https://kaikki.org/zhwiktionary/raw-wiktextract-data.jsonl.gz"
+          ZH=raw.jsonl.gz
           ls -la
           python "$GITHUB_WORKSPACE/furigana/tools/build_dict.py" --jmdict "$JSON" --zh "$ZH" \
             --out "$GITHUB_WORKSPACE/furigana/app/src/main/assets/dict.db" --jmdict-version "$TAG"
+
+      - name: Save the offline dictionary for later builds
+        if: steps.dict.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: furigana/app/src/main/assets/dict.db
+          key: furigana-dict-${{ hashFiles('furigana/tools/build_dict.py') }}-v1
 
       - name: Dictionary check
         run: |
