@@ -6,7 +6,7 @@
   const JP = window.JP;
   const log = $('#log'), q = $('#q');
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const S = { mode: 'auto', keys: true, jaFirst: 'offline', engine: 'google' };
+  const S = { mode: 'auto', keys: true, jaFirst: 'offline', engine: 'google', keepH: 'all' };
   let H = [];            // history: [{t:'u',text,img} | card]
   const cards = {};      // id -> card data
   let seq = 0;
@@ -24,7 +24,7 @@
   const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 1600); };
   const copy = s => { try { JP.copy(s); toast('已复制'); } catch (e) { toast('复制失败'); } };
   const speak = s => { try { const r = JP.speak(s); if (r && r !== 'ok') toast(r); } catch (e) { toast('朗读不可用'); } };
-  const save = () => { try { JP.save('history', JSON.stringify(H.slice(-80))); } catch (e) { } };
+  const save = () => { try { JP.save('history', S.keepH === 'off' ? '[]' : JSON.stringify(H.slice(-160))); } catch (e) { } };
   const saveSet = () => { try { JP.save('settings', JSON.stringify(S)); } catch (e) { } };
 
   // ---------- small renderers
@@ -141,14 +141,24 @@
 
   // ---------- cards
   function newId() { return 'k' + Date.now().toString(36) + (++seq); }
-  function addEl(html, cls) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; }
+  function addEl(html, cls, parent) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; (parent || log).appendChild(d); log.scrollTop = log.scrollHeight; return d; }
+  const recEl = rid => rid ? log.querySelector('.rec[data-rid="' + rid + '"]') : null;
+  const newRid = () => 'r' + Date.now().toString(36) + (++seq);
+  const X_ICON = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  function recHtml(m) {
+    return '<div class="uq"><button class="xdel" data-del="' + m.rid + '" aria-label="删除这条记录" title="删除这条记录">' + X_ICON + '</button>' +
+      '<div class="u">' + (m.img ? '<img src="' + esc(m.img) + '" alt="">' : '') + esc(m.text) + '</div></div>';
+  }
   function render(c) {
     let h = '';
     if (c.t === 'word') h = wordHtml(c.w, c.id) + switchHtml(c);
     else if (c.t === 'sent') h = sentHtml(c);
     else if (c.t === 'x') h = xHtml(c);
     let el = document.getElementById(c.id);
-    if (!el) { el = addEl('', 'card'); el.id = c.id; }
+    if (!el) {
+      if (c.rid && !recEl(c.rid)) return null;     // the record was deleted while its answer was loading
+      el = addEl('', 'card', recEl(c.rid)); el.id = c.id;
+    }
     el.className = 'card' + (S.keys ? '' : ' nokeys');
     el.innerHTML = h;
     return el;
@@ -258,8 +268,11 @@
   }
 
   function addUser(text, img) {
-    H.push({ t: 'u', text, img: img || null });
-    return addEl((img ? '<img src="' + esc(img) + '" alt="">' : '') + esc(text), 'u');
+    const m = { t: 'u', text, img: img || null, rid: newRid(), ts: Date.now() };
+    H.push(m);
+    const r = addEl(recHtml(m), 'rec');
+    r.dataset.rid = m.rid;
+    return r;
   }
 
   async function processInput(text, opt) {
@@ -269,15 +282,16 @@
     if (!ready) { toast('词典还在加载，请稍等'); return; }
     const hello = $('.hello'); if (hello) hello.remove();
     const ub = addUser(text, opt.img);
+    const rid = ub.dataset.rid;
     let route = S.mode === 'ja' ? 'ja' : S.mode === 'x' ? (J.hasKanji(text) || J.hasKana(text) ? 'zh' : 'en') : J.route(text);
     let alt = null;
     if (opt.force) route = opt.force;
     else if (route === 'han') { route = opt.lang === 'ja' ? 'ja' : await decideHan(text); alt = route === 'ja' ? 'zh' : 'ja'; }
     let c;
-    if (route === 'ja') c = await jaCard(text, alt);
+    if (route === 'ja') { c = await jaCard(text, alt); c.rid = rid; }
     else {
       const src = route === 'en' ? 'en' : 'zh';
-      c = { id: newId(), t: 'x', q: text, src, pending: true, alt, single: src === 'zh' ? [...text].length <= 6 && !/[\s，。,.!?！？、]/.test(text) : text.split(/\s+/).length <= 3 && text.length <= 30 };
+      c = { id: newId(), rid, t: 'x', q: text, src, pending: true, alt, single: src === 'zh' ? [...text].length <= 6 && !/[\s，。,.!?！？、]/.test(text) : text.split(/\s+/).length <= 3 && text.length <= 30 };
     }
     cards[c.id] = c; H.push(c);
     render(c); save();
@@ -307,6 +321,78 @@
     if (!w.gl.length) { w.mt = await chain(w.base, 'ja', 'zh', S.jaFirst); const el = document.getElementById(c.id); if (el) el.innerHTML = wordHtml(w, c.id); }
   }
 
+  // ---------- history
+  function records() {
+    const out = [], by = {};
+    for (const m of H) if (m.t === 'u') { const r = { rid: m.rid, text: m.text, ts: m.ts || 0, img: !!m.img, kind: '' }; by[m.rid] = r; out.push(r); }
+    for (const m of H) if (m.t !== 'u' && by[m.rid]) by[m.rid].kind = m.t;
+    return out.reverse();
+  }
+  const KIND = { word: '查词', sent: '句子', x: '译成日语' };
+  const when = ts => { if (!ts) return '较早'; const d = new Date(ts), n = new Date(); const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); return d.toDateString() === n.toDateString() ? '今天 ' + hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm; };
+  let undoSnap = null;
+  function removeRecords(rids, msg) {
+    const set = new Set(rids);
+    if (!set.size) return;
+    undoSnap = H.slice();
+    H = H.filter(m => !set.has(m.rid));
+    for (const id in cards) if (set.has(cards[id].rid)) delete cards[id];
+    for (const rid of set) { const el = recEl(rid); if (el) el.remove(); }
+    save();
+    if (!H.length && !$('.hello')) hello();
+    showUndo(msg || ('已删除 ' + set.size + ' 条记录'));
+  }
+  function showUndo(msg) {
+    const u = $('#undo');
+    u.querySelector('span').textContent = msg;
+    u.hidden = false;
+    clearTimeout(showUndo.h);
+    showUndo.h = setTimeout(() => { u.hidden = true; undoSnap = null; }, 7000);
+  }
+  function undo() {
+    if (!undoSnap) return;
+    H = undoSnap; undoSnap = null;
+    $('#undo').hidden = true;
+    renderLog(); save();
+    if ($('#sheet').classList.contains('on') && $('.hist')) showHistory();
+    toast('已恢复');
+  }
+  function keepCut(days) { return Date.now() - days * 864e5; }
+  function applyKeep(now) {
+    if (S.keepH !== '7' && S.keepH !== '30') { save(); return; }
+    const cut = keepCut(+S.keepH);
+    const old = records().filter(r => r.ts < cut).map(r => r.rid);
+    if (!old.length) return;
+    if (now) removeRecords(old, '已按设置删除 ' + old.length + ' 条旧记录');
+    else { const set = new Set(old); H = H.filter(m => !set.has(m.rid)); }
+  }
+  function showHistory() {
+    const rs = records();
+    let h = '<div class="hist"><h3>查询记录 <span class="small">共 ' + rs.length + ' 条</span></h3>';
+    if (rs.length) {
+      h += '<div class="hbar"><label class="chk"><input type="checkbox" id="hAll"> 全选</label>' +
+        '<button class="ab" id="hOld">选中 7 天前的</button><button class="ab danger" id="hDel" disabled>删除所选</button></div>' +
+        '<ul class="hl">' + rs.map(r => '<li><label class="chk"><input type="checkbox" data-hr="' + r.rid + '"><span class="ht"><span lang="ja">' + esc(r.text.length > 60 ? r.text.slice(0, 60) + '…' : r.text) + '</span>' +
+          '<span class="hm">' + esc((r.img ? '图片 · ' : '') + (KIND[r.kind] || '') + (r.kind ? ' · ' : '') + when(r.ts)) + '</span></span></label>' +
+          '<button class="ab" data-goto="' + r.rid + '">查看</button></li>').join('') + '</ul>';
+    } else h += '<p class="small">还没有记录。</p>';
+    h += '<div class="opt"><div class="t">自动清理</div><div class="d">打开 App 时自动删掉旧记录；选“不保存”则关掉后什么都不留</div>' +
+      segHtml('keepH', [['all', '一直保存'], ['30', '保留 30 天'], ['7', '保留 7 天'], ['off', '不保存']]) + '</div>';
+    if (rs.length) h += '<button class="ab danger" id="hClear">清空全部记录</button>';
+    openSheet(h + '</div>');
+  }
+  function histSel() {
+    const all = [...document.querySelectorAll('.hl input[data-hr]')], on = all.filter(x => x.checked);
+    const d = $('#hDel'); if (d) { d.disabled = !on.length; d.textContent = on.length ? '删除所选（' + on.length + '）' : '删除所选'; }
+    const a = $('#hAll'); if (a) { a.checked = on.length > 0 && on.length === all.length; a.indeterminate = on.length > 0 && on.length < all.length; }
+    return on.map(x => x.dataset.hr);
+  }
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if (t.id === 'hAll') { document.querySelectorAll('.hl input[data-hr]').forEach(x => { x.checked = t.checked; }); histSel(); }
+    else if (t.dataset && t.dataset.hr) histSel();
+  });
+
   // ---------- settings
   function segHtml(key, opts) { return '<div class="seg" data-set="' + key + '">' + opts.map(([v, l]) => '<button data-v="' + v + '" aria-pressed="' + (S[key] === v) + '">' + l + '</button>').join('') + '</div>'; }
   async function showSettings() {
@@ -316,7 +402,7 @@
       '<div class="opt"><div class="t">在线翻译引擎（都免费）</div><div class="d">一个失败会自动换另一个，再不行用离线模型</div>' + segHtml('engine', [['google', 'Google'], ['mymemory', 'MyMemory']]) + '</div>' +
       '<div class="opt"><div class="t">' + esc(LBL('mlTitle', '离线翻译模型')) + '</div><div class="d" id="mlst">正在检查…</div><button class="ab" id="mldl">' + esc(LBL('mlBtn', '下载 / 更新离线模型（日语、中文、英语，约 90MB）')) + '</button></div>' +
       '<div class="opt"><div class="t">在句子下面显示打字按键</div>' + segHtml('keys', [[true, '显示'], [false, '隐藏']]) + '</div>' +
-      '<div class="opt"><div class="t">记录</div><button class="ab" id="clear">清空聊天记录</button></div>' +
+      '<div class="opt"><div class="t">查询记录</div><div class="d">可以多选删除，也可以设置自动清理</div><button class="ab" id="hist2">管理查询记录…</button></div>' +
       '<div class="opt small">读音和词性：Kuromoji（IPADIC），离线。<br>词典：JMdict（EDRDG，CC BY-SA 4.0）' + (meta.jmdict_entries ? ' ' + esc(meta.jmdict_entries) + ' 词' : '') +
       '；中文释义来自维基词典（Wiktionary，CC BY-SA，经 kaikki.org 整理）' + (meta.zh_entries ? ' ' + esc(meta.zh_entries) + ' 词' : '') + '。<br>' + esc(LBL('mlAbout', '离线翻译：Google ML Kit')) + '；在线翻译：Google 翻译免费网页接口 / MyMemory。<br>版本 ' + esc(meta.app || '') + '</div></div>');
     const st = await call('mlStatus');
@@ -339,9 +425,21 @@
     if (b.dataset.ex) return processInput(b.dataset.ex);
     if (b.dataset.m) { S.mode = b.dataset.m; saveSet(); syncMode(); return; }
     const set = b.parentElement && b.parentElement.dataset.set;
-    if (set) { let v = b.dataset.v; if (v === 'true' || v === 'false') v = v === 'true'; S[set] = v; saveSet(); b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (set === 'keys') for (const id in cards) if (document.getElementById(id)) render(cards[id]); return; }
+    if (set) {
+      let v = b.dataset.v; if (v === 'true' || v === 'false') v = v === 'true';
+      S[set] = v; saveSet(); b.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b));
+      if (set === 'keys') for (const id in cards) if (document.getElementById(id)) render(cards[id]);
+      if (set === 'keepH') { applyKeep(true); if (v === 'off') toast('从现在起不保存记录，关掉后就没有了'); if ($('.hist')) showHistory(); }
+      return;
+    }
     if (b.id === 'mldl') { b.disabled = true; b.textContent = LBL('mlWait', '下载中…（约 90MB，建议连 Wi-Fi）'); const r = await call('mlDownload'); b.disabled = false; b.textContent = r.ok ? '下载完成' : '下载失败：' + (r.err || ''); const st = await call('mlStatus'); const el = $('#mlst'); if (el && st.ok) el.textContent = '已下载：' + st.langs.map(l => ({ ja: '日语', zh: '中文', en: '英语' }[l] || l)).join('、'); return; }
-    if (b.id === 'clear') { H = []; for (const k in cards) delete cards[k]; log.innerHTML = ''; save(); closeSheet(); hello(); return; }
+    if (b.dataset.del) return removeRecords([b.dataset.del], '已删除 1 条记录');
+    if (b.id === 'hist' || b.id === 'hist2') return showHistory();
+    if (b.id === 'undoBtn') return undo();
+    if (b.id === 'hDel') { const sel = histSel(); if (sel.length) { removeRecords(sel); showHistory(); } return; }
+    if (b.id === 'hOld') { const cut = keepCut(7); const old = new Set(records().filter(r => r.ts < cut).map(r => r.rid)); document.querySelectorAll('.hl input[data-hr]').forEach(x => { x.checked = old.has(x.dataset.hr); }); const n = histSel().length; if (!n) toast('没有 7 天前的记录'); return; }
+    if (b.id === 'hClear') { removeRecords(records().map(r => r.rid), '已清空全部记录'); showHistory(); return; }
+    if (b.dataset.goto) { closeSheet(); const el = recEl(b.dataset.goto); if (el) { el.scrollIntoView({ block: 'start' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1400); } return; }
     if (b.id === 'gear') return showSettings();
     if (b.id === 'send') { const t = q.value; q.value = ''; grow(); return processInput(t); }
     if (b.id === 'pick' || b.id === 'cam') {
@@ -349,7 +447,7 @@
       toast(b.id === 'cam' ? '打开相机…' : '选择图片…');
       const r = await call(b.id === 'cam' ? 'takePhoto' : 'pickImage');
       if (!r.ok) { if (r.err) toast(r.err); return; }
-      if (!r.text || !r.text.trim()) { addUser('（图片）', r.img); addEl('<div class="small">图片里没有识别到文字</div>', 'card'); return; }
+      if (!r.text || !r.text.trim()) { const u = addUser('（图片）', r.img); addEl('<div class="small">图片里没有识别到文字</div>', 'card', u); save(); return; }
       return processInput(r.text, { img: r.img, lang: r.lang });
     }
   });
@@ -379,15 +477,27 @@
     try { Object.assign(S, JSON.parse(JP.load('settings') || '{}')); } catch (e) { }
     syncMode();
     try { H = JSON.parse(JP.load('history') || '[]') || []; } catch (e) { H = []; }
+    if (S.keepH === 'off') H = [];
+    let cur = null, n = 0;
+    for (const m of H) {                 // records saved by older versions have no ids yet
+      if (m.t === 'u') { if (!m.rid) m.rid = 'old' + (n++); cur = m.rid; }
+      else if (!m.rid) m.rid = cur || ('old' + (n++));
+    }
+    applyKeep(false);
     for (const m of H) {
-      if (m.t === 'u') addEl((m.img ? '<img src="' + esc(m.img) + '" alt="">' : '') + esc(m.text), 'u');
-      else if (m.id) {
-        cards[m.id] = m;
-        if (m.t === 'x' && m.pending) { m.pending = false; m.err = m.err || '上次没有完成'; }
-        if (m.t === 'sent' && !m.tr) m.tr = { ok: false, err: '上次没有完成' };
-        if (m.t === 'word' && !m.w.gl.length && !m.w.mt) m.w.mt = { ok: false, err: '上次没有完成' };
-        render(m);
-      }
+      if (m.t === 'x' && m.pending) { m.pending = false; m.err = m.err || '上次没有完成'; }
+      if (m.t === 'sent' && !m.tr) m.tr = { ok: false, err: '上次没有完成' };
+      if (m.t === 'word' && !m.w.gl.length && !m.w.mt) m.w.mt = { ok: false, err: '上次没有完成' };
+    }
+    renderLog();
+    save();
+  }
+  function renderLog() {
+    log.innerHTML = '';
+    for (const k in cards) delete cards[k];
+    for (const m of H) {
+      if (m.t === 'u') { const r = addEl(recHtml(m), 'rec'); r.dataset.rid = m.rid; }
+      else if (m.id) { cards[m.id] = m; if (!recEl(m.rid)) { const r = addEl('', 'rec'); r.dataset.rid = m.rid; } render(m); }
     }
     if (!H.length) hello();
     log.scrollTop = log.scrollHeight;
@@ -396,7 +506,7 @@
   window.onShared = json => {
     let o; try { o = JSON.parse(json); } catch (e) { return; }
     if (!o.ok) { if (o.err) toast(o.err); return; }
-    const go = () => { if (o.text && o.text.trim()) processInput(o.text, { img: o.img, lang: o.lang }); else { addUser('（图片）', o.img); addEl('<div class="small">图片里没有识别到文字</div>', 'card'); } };
+    const go = () => { if (o.text && o.text.trim()) processInput(o.text, { img: o.img, lang: o.lang }); else { const u = addUser('（图片）', o.img); addEl('<div class="small">图片里没有识别到文字</div>', 'card', u); save(); } };
     if (ready) go(); else queued = go;
   };
   window.onReady = err => {
